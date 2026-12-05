@@ -1,0 +1,39 @@
+==================================================================
+ASA da função: maior
+------------------------------------------------------------------
+FunctionNode (maior)
+    Bloco
+        AssignNode
+            IdNode (m)
+            IdNode (a)
+        IfNode
+            RelOp (op: >)
+                IdNode (b)
+                IdNode (m)
+            Bloco
+                AssignNode
+                    IdNode (m)
+                    IdNode (b)
+        ReturnNode
+            IdNode (c)
+
+==================================================================
+ASA da função: main
+------------------------------------------------------------------
+FunctionNode (main)
+    Bloco
+        AssignNode
+            IdNode (x)
+            IntconstNode (10) [tipo: int]
+        AssignNode
+            IdNode (y)
+            IntconstNode (20) [tipo: int]
+        AssignNode
+            IdNode (z)
+            IntconstNode (30) [tipo: int]
+        PrintNode ("{}")
+            CallNode (maior)
+                IdNode (x)
+                IdNode (y)
+                IdNode (z)
+

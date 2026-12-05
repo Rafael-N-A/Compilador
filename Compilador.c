@@ -2,6 +2,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdlib.h>
+#include <stdarg.h>
 
 /*
 ##########################################################
@@ -712,6 +713,219 @@ void liberarTabelas(void){
 
 /*
 ##########################################################
+    ÁRVORE DE SINTAXE ABSTRATA (ASA)
+##########################################################
+*/
+
+// Tipos de nós.
+typedef enum {
+    NODE_FUNCTION,      
+    NODE_RELOP,         
+    NODE_ARITOP,        
+    NODE_ASSIGN,        
+    NODE_IF,            
+    NODE_WHILE,         
+    NODE_PRINT,         
+    NODE_RETURN,        
+    NODE_CALL,          
+    NODE_BLOCO,         
+    NODE_ID,            
+    NODE_INTCONST,      
+    NODE_FLOATCONST,    
+    NODE_CHARCONST      
+} NodeType;
+
+typedef struct Astnode {
+    NodeType node_type;          
+    struct Astnode **children;   
+    int num_children;            
+    DataTypes data_type;         
+    char *op;                    
+    Token *token;  // token origem do nó
+} Astnode;
+
+// Lista para armazenar a ASA de cada função
+typedef struct EntradaAst {
+    char nome[128];
+    Astnode *raiz;  // FunctionNode 
+    struct EntradaAst *prox;
+} EntradaAst;
+
+static EntradaAst *ast_global = NULL;
+
+// Cria um nó (sem filhos)
+Astnode *novoNo(NodeType tipo, Token *token){
+    Astnode *no = malloc(sizeof(Astnode));
+    if(no == NULL) {
+        fprintf(stderr, "Erro: memória insuficiente para criar um nó da ASA\n");
+        exit(1);
+    }
+
+    no->node_type = tipo;
+    no->children = NULL;
+    no->num_children = 0;
+    no->data_type = DATA_ERROR;   // ainda não determinado
+    no->op = NULL;
+    no->token = token;
+    return no;
+}
+
+// Coloca o filho no fim do vetor
+void adicionarFilho(Astnode *pai, Astnode *filho){
+    Astnode **filhos = realloc(pai->children, (pai->num_children + 1) * sizeof(Astnode *));
+    if(filhos == NULL) {
+        fprintf(stderr, "Erro: memória insuficiente para criar um nó da ASA\n");
+        exit(1);
+    }
+    pai->children = filhos;
+    pai->children[pai->num_children] = filho;
+    pai->num_children++;
+}
+
+// Cria Nó folha para constante
+Astnode *novoNoConstante(Token *token){
+    NodeType tipo = NODE_INTCONST;
+    if(token->type == FLOAT_CONST) {
+        tipo = NODE_FLOATCONST;
+    }else if(token->type == CHAR_LITERAL) {
+        tipo = NODE_CHARCONST;
+    }
+
+    Astnode *no = novoNo(tipo, token);
+    no->data_type = tipoDoToken(token->type);
+    return no;
+}
+
+// Cria Nó RelOp ou AritOp
+Astnode *novoNoOperacao(NodeType tipo, Token *operador, Astnode *esq, Astnode *dir){
+    Astnode *no = novoNo(tipo, operador);
+    no->op = operador->lexeme;
+    adicionarFilho(no, esq);
+    adicionarFilho(no, dir);
+    return no;
+}
+
+// Armazena a ASA de uma função na lista
+void inserirAst(const char *nome, Astnode *nofn){
+    EntradaAst *nova = malloc(sizeof(EntradaAst));
+    if(nova == NULL) {
+        fprintf(stderr, "Erro: memória insuficiente para guardar a ASA\n");
+        exit(1);
+    }
+
+    strncpy(nova->nome, nome, sizeof(nova->nome) - 1);
+    nova->nome[sizeof(nova->nome) - 1] = '\0';
+    nova->raiz = nofn;
+    nova->prox = NULL;
+
+    if(ast_global == NULL) {
+        ast_global = nova;
+    }else{
+        EntradaAst *e = ast_global;
+        while(e->prox != NULL) {
+            e = e->prox;
+        }
+        e->prox = nova;
+    }
+}
+
+// Renomeações para arquivo de saida
+const char *nomeNo(NodeType t){
+    switch(t){
+        case NODE_FUNCTION: return "FunctionNode";
+        case NODE_RELOP: return "RelOp";
+        case NODE_ARITOP: return "AritOp";
+        case NODE_ASSIGN: return "AssignNode";
+        case NODE_IF: return "IfNode";
+        case NODE_WHILE: return "WhileNode";
+        case NODE_PRINT: return "PrintNode";
+        case NODE_RETURN: return "ReturnNode";
+        case NODE_CALL: return "CallNode";
+        case NODE_BLOCO: return "Bloco";
+        case NODE_ID: return "IdNode";
+        case NODE_INTCONST: return "IntconstNode";
+        case NODE_FLOATCONST: return "FloatconstNode";
+        case NODE_CHARCONST: return "CharconstNode";
+        default: return "UNKNOWN";
+    }
+}
+
+// Imprimir nó para o arquivo
+void imprimirNo(FILE *arquivo, Astnode *no, int nivel){
+    for(int i = 0; i < nivel; i++) {
+        fprintf(arquivo, "    ");
+    }
+    fprintf(arquivo, "%s", nomeNo(no->node_type));
+
+    // Atributo de cada tipo de nó
+    switch(no->node_type){
+        case NODE_RELOP:
+        case NODE_ARITOP:
+            fprintf(arquivo, " (op: %s)", no->op);
+            break;
+        case NODE_FUNCTION:
+        case NODE_CALL:
+        case NODE_ID:
+        case NODE_INTCONST:
+        case NODE_FLOATCONST:
+            fprintf(arquivo, " (%s)", no->token->lexeme);
+            break;
+        case NODE_CHARCONST:
+            fprintf(arquivo, " ('%s')", no->token->lexeme);
+            break;
+        case NODE_PRINT:
+            fprintf(arquivo, " (\"%s\")", no->token->lexeme);
+            break;
+        default:
+            break;
+    }
+
+    // O tipo aparece quando já foi determinado
+    if(no->data_type != DATA_ERROR) {
+        fprintf(arquivo, " [tipo: %s]", nomeDataType(no->data_type));
+    }
+    fprintf(arquivo, "\n");
+
+    for(int i = 0; i < no->num_children; i++) {
+        imprimirNo(arquivo, no->children[i], nivel + 1);
+    }
+}
+
+// Imprime as ASAs
+void imprimirAsts(FILE *arquivo){
+    EntradaAst *e = ast_global;
+    while(e != NULL) {
+        fprintf(arquivo, "==================================================================\n");
+        fprintf(arquivo, "ASA da função: %s\n", e->nome);
+        fprintf(arquivo, "------------------------------------------------------------------\n");
+        imprimirNo(arquivo, e->raiz, 0);
+        fprintf(arquivo, "\n");
+        e = e->prox;
+    }
+}
+
+// Free em todas as ASAs
+void liberarNo(Astnode *no){
+    for(int i = 0; i < no->num_children; i++) {
+        liberarNo(no->children[i]);
+    }
+    free(no->children);
+    free(no);
+}
+
+void liberarAsts(void){
+    EntradaAst *e = ast_global;
+    while(e != NULL) {
+        EntradaAst *proxEntrada = e->prox;
+        liberarNo(e->raiz);
+        free(e);
+        e = proxEntrada;
+    }
+    ast_global = NULL;
+}
+
+/*
+##########################################################
     ANALISADOR SINTÁTICO
 ##########################################################
 */
@@ -786,37 +1000,37 @@ static FunctionRegister *registroAtual = NULL;
 void programa(void);
 void funcaoseq(void);
 void funcao(void);
-void nomefuncao(void);
+Token *nomefuncao(void);
 void listaparams(void);
 void listaparams2(int pos);
 DataTypes tiporetornofuncao(void);
-void bloco(void);
-void sequencia(void);
+Astnode *bloco(void);
+void sequencia(Astnode *nobloco);
 void declaracao(void);
 Simbolo *varlist(void);
 void varlist2(void);
 DataTypes type(void);
-void comando(void);
-void atribuicaoouchamada(Token *id);
-void comandose(void);
-void comandosenao(void);
-void expr(void);
-void expropc(void);
-void opigual(void);
-void rel(void);
-void relopc(void);
-void oprel(void);
-void adicao(void);
-void adicaoopc(void);
-void opadicao(void);
-void termo(void);
-void termoopc(void);
-void opmult(void);
-void fator(void);
-void chamadafuncao(Token *nome);
-void listaargs(void);
-void listaargs2(void);
-void arg(void);
+Astnode *comando(void);
+Astnode *atribuicaoouchamada(Astnode *idnode);
+Astnode *comandose(void);
+Astnode *comandosenao(Astnode *noif);
+Astnode *expr(void);
+Astnode *expropc(Astnode *esq);
+Token *opigual(void);
+Astnode *rel(void);
+Astnode *relopc(Astnode *esq);
+Token *oprel(void);
+Astnode *adicao(void);
+Astnode *adicaoopc(Astnode *esq);
+Token *opadicao(void);
+Astnode *termo(void);
+Astnode *termoopc(Astnode *esq);
+Token *opmult(void);
+Astnode *fator(void);
+Astnode *chamadafuncao(Token *nome);
+void listaargs(Astnode *pai);
+void listaargs2(Astnode *pai);
+Astnode *arg(void);
 
 // Mensagens de erro para reuso
 #define ESPERADO_EXPR "ID, INT_CONST, FLOAT_CONST, CHAR_LITERAL ou LBRACKET"
@@ -846,6 +1060,7 @@ int firstArg(void){
 
 // Programa → Funcao FuncaoSeq
 void programa(void){
+    ast_global = NULL;   // Lista que guarda a ASA
     if(tokenAtual()->type == FUNCTION) {
         funcao();
         funcaoseq();
@@ -860,11 +1075,13 @@ void programa(void){
 // Funcao → fn NomeFuncao ( ListaParams ) TipoRetornoFuncao Bloco
 void funcao(void){
     casar(FUNCTION);
+    Token *nome = NULL;
     if(tokenAtual()->type == ID || tokenAtual()->type == MAIN){
-        nomefuncao();   // abre o escopo (tabela de símbolos) 
+        nome = nomefuncao();   // abre o escopo (tabela de símbolos) 
     }else{
         erroSintatico("ID ou MAIN");
     }
+    Astnode *nofn = novoNo(NODE_FUNCTION, nome);   // nó raiz da função
     casar(LBRACKET);
     if(tokenAtual()->type == ID) {
         listaparams();
@@ -873,11 +1090,14 @@ void funcao(void){
     if(tokenAtual()->type == ARROW) {
         tabelaAtual->ret_type = tiporetornofuncao();  
     }
+    Astnode *nobloco = NULL;
     if(tokenAtual()->type == LBRACE) {
-        bloco();
+        nobloco = bloco();
     }else{
         erroSintatico("LBRACE");
     }
+    adicionarFilho(nofn, nobloco);
+    inserirAst(nome->lexeme, nofn);
     // Fim do escopo (fecha tabela de símbolos)
     fecharEscopo();
 }
@@ -917,7 +1137,6 @@ void listaparams2(int pos){
 }
 
 // Type → int | float | char
-// Devolve o tipo do token (Para a tabela de símbolos)
 DataTypes type(void){
     Token *t = casar(tokenAtual()->type);
     return tipoDoToken(t->type);   
@@ -925,7 +1144,7 @@ DataTypes type(void){
 
 // NomeFuncao → ID | MAIN
 // Abre o escopo da função (cria a tabela)
-void nomefuncao(void){
+Token *nomefuncao(void){
     Token *nome = NULL;
     if(tokenAtual()->type == ID) {
         nome = casar(ID);
@@ -938,6 +1157,7 @@ void nomefuncao(void){
         erroSemantico(nome, "função definida mais de uma vez");
     }
     abrirEscopo(nome->lexeme);
+    return nome;
 }
 
 // FuncaoSeq → Funcao FuncaoSeq | ε
@@ -961,24 +1181,27 @@ DataTypes tiporetornofuncao(void){
 }
 
 // Bloco → { Sequencia }
-void bloco(void){
-    casar(LBRACE);
-    sequencia();
+Astnode *bloco(void){
+    Token *abre = casar(LBRACE);
+    Astnode *nobloco = novoNo(NODE_BLOCO, abre);
+    sequencia(nobloco);
     if(tokenAtual()->type == RBRACE) {
         casar(RBRACE);
     }else{
         erroSintatico("LET, ID, IF, LBRACE, WHILE, PRINTLN, RETURN ou RBRACE");
     }
+    return nobloco;
 }
 
 // Sequencia → Declaracao Sequencia | Comando Sequencia | ε
-void sequencia(void){
+void sequencia(Astnode *nobloco){
     if(tokenAtual()->type == LET) {
-        declaracao();
-        sequencia();
+        declaracao();   
+        sequencia(nobloco);
     }else if(firstComando()) {
-        comando();
-        sequencia();
+        Astnode *no = comando();
+        adicionarFilho(nobloco, no);
+        sequencia(nobloco);
     }
 }
 
@@ -1035,304 +1258,373 @@ void varlist2(void){
 //         | while Expr Bloco
 //         | println ( FMT_STRING , ListaArgs ) ;
 //         | return Expr ;
-void comando(void){
+Astnode *comando(void){
     if(tokenAtual()->type == ID) {
         Token *id = casar(ID);
+        Astnode *idnode = novoNo(NODE_ID, id);
         if(tokenAtual()->type == ASSIGN || tokenAtual()->type == LBRACKET) {
-            atribuicaoouchamada(id);
+            return atribuicaoouchamada(idnode);
         }else{
             erroSintatico("ASSIGN ou LBRACKET");
         }
     }else if(tokenAtual()->type == IF || tokenAtual()->type == LBRACE) {
-        comandose();
+        return comandose();
     }else if(tokenAtual()->type == WHILE) {
-        casar(WHILE);
+        Token *tk = casar(WHILE);
+        Astnode *noexpr = NULL;
+        Astnode *nobloco = NULL;
         if(firstExpr()) {
-            expr();
+            noexpr = expr();
         }else{
             erroSintatico(ESPERADO_EXPR);
         }
         if(tokenAtual()->type == LBRACE) {
-            bloco();
+            nobloco = bloco();
         }else{
             erroSintatico("LBRACE");
         }
+        Astnode *nowhile = novoNo(NODE_WHILE, tk);
+        adicionarFilho(nowhile, noexpr);
+        adicionarFilho(nowhile, nobloco);
+        return nowhile;
     }else if(tokenAtual()->type == PRINTLN) {
         casar(PRINTLN);
         inserirPrint();   // entra na tabela 
         casar(LBRACKET);
-        casar(FMT_STRING);
+        Token *fmt = casar(FMT_STRING);
+        Astnode *noprint = novoNo(NODE_PRINT, fmt);   // a string de formatação fica no nó
         casar(COMMA);
         if(firstArg()) {
-            listaargs();
+            listaargs(noprint);
         }
         casar(RBRACKET);
         casar(SEMICOLON);
+        return noprint;
     }else if(tokenAtual()->type == RETURN) {
-        casar(RETURN);
+        Token *tk = casar(RETURN);
+        Astnode *noexpr = NULL;
         if(firstExpr()) {
-            expr();
+            noexpr = expr();
         }else{
             erroSintatico(ESPERADO_EXPR);
         }
         casar(SEMICOLON);
+        Astnode *no = novoNo(NODE_RETURN, tk);
+        adicionarFilho(no, noexpr);
+        return no;
     }else{
         erroSintatico("ID, IF, LBRACE, WHILE, PRINTLN ou RETURN");
     }
+    return NULL;
 }
 
 // AtribuicaoOuChamada → = Expr ; | ( ListaArgs ) ;
-void atribuicaoouchamada(Token *id){
+Astnode *atribuicaoouchamada(Astnode *idnode){
     if(tokenAtual()->type == ASSIGN) {
-        casar(ASSIGN);
+        Token *tk = casar(ASSIGN);
+        Astnode *noexpr = NULL;
         if(firstExpr()) {
-            expr();
+            noexpr = expr();
         }else{
             erroSintatico(ESPERADO_EXPR);
         }
         casar(SEMICOLON);
+        Astnode *noassign = novoNo(NODE_ASSIGN, tk);
+        adicionarFilho(noassign, idnode);
+        adicionarFilho(noassign, noexpr);
+        return noassign;
     }else if(tokenAtual()->type == LBRACKET) {
-        // Chamada de função
-        registroAtual = registrarChamada(tabelaAtual, id);
+        // Chamada de função: o ID era o nome de uma função, então o nó vira um CallNode
+        idnode->node_type = NODE_CALL;
+        registroAtual = registrarChamada(tabelaAtual, idnode->token);
         casar(LBRACKET);
         if(firstArg()) {
-            listaargs();
+            listaargs(idnode);
         }
         casar(RBRACKET);
         registroAtual = NULL;   // fim da lista de argumentos desta chamada
         casar(SEMICOLON);
+        return idnode;
     }else{
         erroSintatico("ASSIGN ou LBRACKET");
     }
+    return NULL;
 }
 
 // ComandoSe → if Expr Bloco ComandoSenao | Bloco
-void comandose(void){
+Astnode *comandose(void){
     if(tokenAtual()->type == IF) {
-        casar(IF);
+        Token *tk = casar(IF);
+        Astnode *noexpr = NULL;
+        Astnode *nobloco = NULL;
         if(firstExpr()) {
-            expr();
+            noexpr = expr();
         }else{
             erroSintatico(ESPERADO_EXPR);
         }
         if(tokenAtual()->type == LBRACE) {
-            bloco();
+            nobloco = bloco();
         }else{
             erroSintatico("LBRACE");
         }
+        Astnode *noif = novoNo(NODE_IF, tk);
+        adicionarFilho(noif, noexpr);
+        adicionarFilho(noif, nobloco);
         if(tokenAtual()->type == ELSE) {
-            comandosenao();
+            return comandosenao(noif);
         }
+        return noif;
     }else if(tokenAtual()->type == LBRACE) {
-        bloco();
+        return bloco();
     }else{
         erroSintatico("IF ou LBRACE");
     }
+    return NULL;
 }
 
 // ComandoSenao → else ComandoSe | ε
-void comandosenao(void){
+Astnode *comandosenao(Astnode *noif){
     casar(ELSE);
     if(tokenAtual()->type == IF || tokenAtual()->type == LBRACE) {
-        comandose();
+        Astnode *no = comandose();
+        adicionarFilho(noif, no);   // terceiro filho do IfNode: a parte falsa
     }else{
         erroSintatico("IF ou LBRACE");
     }
+    return noif;
 }
 
 // Expr → Rel ExprOpc
-void expr(void){
-    rel();
+Astnode *expr(void){
+    Astnode *esq = rel();
     if(tokenAtual()->type == EQ || tokenAtual()->type == NE) {
-        expropc();
+        return expropc(esq);
     }
+    return esq;
 }
 
 // ExprOpc → OpIgual Rel ExprOpc | ε
-void expropc(void){
-    opigual();
+// Os operandos 'esq' e 'dir' são números ou outra expressão
+Astnode *expropc(Astnode *esq){
+    Token *operador = opigual();
+    Astnode *dir = NULL;
     if(firstExpr()) {
-        rel();
+        dir = rel();
     }else{
         erroSintatico(ESPERADO_EXPR);
     }
+    Astnode *no = novoNoOperacao(NODE_RELOP, operador, esq, dir);
     if(tokenAtual()->type == EQ || tokenAtual()->type == NE) {
-        expropc();
+        return expropc(no);
     }
+    return no;
 }
 
 // OpIgual → == | !=
-void opigual(void){
+// Devolve o token do operador
+Token *opigual(void){
     if(tokenAtual()->type == EQ || tokenAtual()->type == NE) {
-        casar(tokenAtual()->type);
+        return casar(tokenAtual()->type);
     }else{
         erroSintatico("EQ ou NE");
     }
+    return NULL;
 }
 
 // Rel → Adicao RelOpc
-void rel(void){
-    adicao();
+Astnode *rel(void){
+    Astnode *esq = adicao();
     if(tokenAtual()->type == LT || tokenAtual()->type == LE || tokenAtual()->type == GT || tokenAtual()->type == GE) {
-        relopc();
+        return relopc(esq);
     }
+    return esq;
 }
 
 // RelOpc → OpRel Adicao RelOpc | ε
-void relopc(void){
-    oprel();
+// 'esq' e 'dir' são números ou outras expressões
+Astnode *relopc(Astnode *esq){
+    Token *operador = oprel();
+    Astnode *dir = NULL;
     if(firstExpr()) {
-        adicao();
+        dir = adicao();
     }else{
         erroSintatico(ESPERADO_EXPR);
     }
+    Astnode *no = novoNoOperacao(NODE_RELOP, operador, esq, dir);
     if(tokenAtual()->type == LT || tokenAtual()->type == LE || tokenAtual()->type == GT || tokenAtual()->type == GE) {
-        relopc();
+        return relopc(no);
     }
+    return no;
 }
 
 // OpRel → < | <= | > | >=
-void oprel(void){
+// Devolve o token do operador
+Token *oprel(void){
     if(tokenAtual()->type == LT || tokenAtual()->type == LE || tokenAtual()->type == GT || tokenAtual()->type == GE) {
-        casar(tokenAtual()->type);
+        return casar(tokenAtual()->type);
     }else{
         erroSintatico("LT, LE, GT ou GE");
     }
+    return NULL;
 }
 
 // Adicao → Termo AdicaoOpc
-void adicao(void){
-    termo();
+Astnode *adicao(void){
+    Astnode *esq = termo();
     if(tokenAtual()->type == PLUS || tokenAtual()->type == MINUS) {
-        adicaoopc();
+        return adicaoopc(esq);
     }
+    return esq;
 }
 
 // AdicaoOpc → OpAdicao Termo AdicaoOpc | ε
-void adicaoopc(void){
-    opadicao();
+// Os operandos 'esq' e 'dir' são números ou outras operações
+Astnode *adicaoopc(Astnode *esq){
+    Token *operador = opadicao();
+    Astnode *dir = NULL;
     if(firstExpr()) {
-        termo();
+        dir = termo();
     }else{
         erroSintatico(ESPERADO_EXPR);
     }
+    Astnode *no = novoNoOperacao(NODE_ARITOP, operador, esq, dir);
     if(tokenAtual()->type == PLUS || tokenAtual()->type == MINUS) {
-        adicaoopc();
+        return adicaoopc(no);
     }
+    return no;
 }
 
 // OpAdicao → + | -
-void opadicao(void){
+// Devolve o token do operador
+Token *opadicao(void){
     if(tokenAtual()->type == PLUS || tokenAtual()->type == MINUS) {
-        casar(tokenAtual()->type);
+        return casar(tokenAtual()->type);
     }else{
         erroSintatico("PLUS ou MINUS");
     }
+    return NULL;
 }
 
 // Termo → Fator TermoOpc
-void termo(void){
-    fator();
+Astnode *termo(void){
+    Astnode *esq = fator();
     if(tokenAtual()->type == MULT || tokenAtual()->type == DIV) {
-        termoopc();
+        return termoopc(esq);
     }
+    return esq;
 }
 
 // TermoOpc → OpMult Fator TermoOpc | ε
-void termoopc(void){
-    opmult();
+// 'esq' e 'dir' são números ou outras operações
+Astnode *termoopc(Astnode *esq){
+    Token *operador = opmult();
+    Astnode *dir = NULL;
     if(firstExpr()) {
-        fator();
+        dir = fator();
     }else{
         erroSintatico(ESPERADO_EXPR);
     }
+    Astnode *no = novoNoOperacao(NODE_ARITOP, operador, esq, dir);
     if(tokenAtual()->type == MULT || tokenAtual()->type == DIV) {
-        termoopc();
+        return termoopc(no);
     }
+    return no;
 }
 
 // OpMult → * | /
-void opmult(void){
+// Devolve o token do operador
+Token *opmult(void){
     if(tokenAtual()->type == MULT || tokenAtual()->type == DIV) {
-        casar(tokenAtual()->type);
+        return casar(tokenAtual()->type);
     }else{
         erroSintatico("MULT ou DIV");
     }
+    return NULL;
 }
 
 // Fator → ID ChamadaFuncao | INT_CONST | FLOAT_CONST | CHAR_LITERAL | ( Expr )
-void fator(void){
+Astnode *fator(void){
     if(tokenAtual()->type == ID) {
         Token *id = casar(ID);
         if(tokenAtual()->type == LBRACKET) {
-            chamadafuncao(id);
+            return chamadafuncao(id);
         }
+        return novoNo(NODE_ID, id);
     }else if(tokenAtual()->type == INT_CONST) {
-        casar(INT_CONST);
+        return novoNoConstante(casar(INT_CONST));
     }else if(tokenAtual()->type == FLOAT_CONST) {
-        casar(FLOAT_CONST);
+        return novoNoConstante(casar(FLOAT_CONST));
     }else if(tokenAtual()->type == CHAR_LITERAL) {
-        casar(CHAR_LITERAL);
+        return novoNoConstante(casar(CHAR_LITERAL));
     }else if(tokenAtual()->type == LBRACKET) {
         casar(LBRACKET);
+        Astnode *noexpr = NULL;
         if(firstExpr()) {
-            expr();
+            noexpr = expr();
         }else{
             erroSintatico(ESPERADO_EXPR);
         }
         casar(RBRACKET);
+        return noexpr;
     }else{
         erroSintatico(ESPERADO_EXPR);
     }
+    return NULL;
 }
 
 // ChamadaFuncao → ( ListaArgs ) | ε
-void chamadafuncao(Token *nome){
+Astnode *chamadafuncao(Token *nome){
     FunctionRegister *anterior = registroAtual;
     registroAtual = registrarChamada(tabelaAtual, nome);
+    Astnode *nocall = novoNo(NODE_CALL, nome);
     casar(LBRACKET);
     if(firstArg()) {
-        listaargs();
+        listaargs(nocall);
     }
     casar(RBRACKET);
     registroAtual = anterior;   // terminou a lista de argumentos desta chamada
+    return nocall;
 }
 
 // ListaArgs → Arg ListaArgs2 | ε
-void listaargs(void){
-    arg();
+// 'pai' é o nó que recebe os argumentos como filhos (CallNode ou PrintNode)
+void listaargs(Astnode *pai){
+    adicionarFilho(pai, arg());
     if(tokenAtual()->type == COMMA) {
-        listaargs2();
+        listaargs2(pai);
     }
 }
 
 // ListaArgs2 → , Arg ListaArgs2 | ε
-void listaargs2(void){
+void listaargs2(Astnode *pai){
     casar(COMMA);
     if(firstArg()) {
-        arg();
+        adicionarFilho(pai, arg());
     }else{
         erroSintatico(ESPERADO_ARG);
     }
     if(tokenAtual()->type == COMMA) {
-        listaargs2();
+        listaargs2(pai);
     }
 }
 
 // Arg → ID ChamadaFuncao | INT_CONST | FLOAT_CONST | CHAR_LITERAL
-void arg(void){
+Astnode *arg(void){
     Token *t = tokenAtual();   // Lexema vai pro FunctionRegister
+    Astnode *no = NULL;
     if(tokenAtual()->type == ID) {
         casar(ID);
         if(tokenAtual()->type == LBRACKET) {
-            chamadafuncao(t);
+            no = chamadafuncao(t);
+        }else{
+            no = novoNo(NODE_ID, t);
         }
     }else if(tokenAtual()->type == INT_CONST) {
-        casar(INT_CONST);
+        no = novoNoConstante(casar(INT_CONST));
     }else if(tokenAtual()->type == FLOAT_CONST) {
-        casar(FLOAT_CONST);
+        no = novoNoConstante(casar(FLOAT_CONST));
     }else if(tokenAtual()->type == CHAR_LITERAL) {
-        casar(CHAR_LITERAL);
+        no = novoNoConstante(casar(CHAR_LITERAL));
     }else{
         erroSintatico(ESPERADO_ARG);
     }
@@ -1340,6 +1632,7 @@ void arg(void){
     if(registroAtual != NULL) {
         adicionarArgumento(registroAtual, t);
     }
+    return no;
 }
 
 /*
@@ -1419,6 +1712,13 @@ int main(){
     }
 
 
+    FILE *arquivoAsa = fopen("saida_asa.txt", "w");
+    if (arquivoAsa) {
+        imprimirAsts(arquivoAsa);
+        fclose(arquivoAsa);
+    }
+
+    liberarAsts();
     liberarTabelas();
  
     return 0;
