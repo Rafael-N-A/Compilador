@@ -104,7 +104,7 @@ Token lerIdenficador(FILE *file, int first) {
 
     lexema[i] = '\0';
 
-    // Lookahed
+    // Lookahead
     if(c != EOF) {
         ungetc(c, file);
     }
@@ -382,14 +382,37 @@ const char* nomeToken(TokenType t) {
     }
 }
 
+// Escreve um token do vetor no arquivo de saída (saida_tokens.txt).
+// No primeiro token (indice 0) escreve também o cabeçalho.
+void escreverToken(FILE *arquivo, int indice, Token *token) {
+    if (arquivo == NULL) {
+        return;
+    }
+    if (indice == 0) {
+        fprintf(arquivo, "%-7s %-6s %-14s %s\n", "indice", "linha", "tipo", "lexema");
+    }
+    fprintf(arquivo, "%-7d %-6d %-14s %s\n", indice, token->line, nomeToken(token->type), token->lexeme);
+}
+
 /*
 ##########################################################
     TABELA DE SÍMBOLOS
 ##########################################################
 */
 
+// Tipos de erro de declaração/uso de identificadores.
+// A mensagem de cada um é gerada dentro de erroDeclaracao (seção da análise semântica).
+typedef enum {
+    ERRO_JA_DECLARADA,            // variável já declarada
+    ERRO_NAO_DECLARADA,           // variável não declarada
+    ERRO_DECLARADA_COMO_FUNCAO,   // variável já declarada como função
+    ERRO_FUNCAO_REDEFINIDA,       // função definida mais de uma vez
+    ERRO_FUNCAO_NAO_DEFINIDA,     // função chamada antes de ser definida
+    ERRO_VARIAVEL_CHAMADA         // variável não pode ser chamada como função
+} ErroDeclaracao;
+
 // Definida na seção da análise semântica
-void erroSemantico(Token *token, const char *mensagem);
+void erroDeclaracao(Token *token, ErroDeclaracao tipo);
 
 typedef enum {
     DATA_ERROR = -1,
@@ -418,8 +441,8 @@ DataTypes tipoDoToken(TokenType t){
 #define MAX_ARGS 32
  
 typedef struct FunctionRegister {
-    char name[128];                  // nome da função chamada
-    int line;                        // linha da chamada (para as mensagens de erro)
+    char name[128];                  
+    int line;                        
     int num_args;
     char args[MAX_ARGS][128];        // lexema de cada argumento
     struct FunctionRegister *prox;   // próxima chamada da mesma tabela
@@ -432,19 +455,20 @@ typedef struct Simbolo {
     int pos_param;                   // -1 para variável local
     FunctionRegister **call_refs;    // ponteiros para as chamadas desta função (NULL se não houver)
     int num_refs;
+    int is_func;                     // 1 = função, 0 = variável/parâmetro
     struct Simbolo *prox;
 } Simbolo;
  
 typedef struct TabelaSimbolos {
     char nomeFuncao[128];
     DataTypes ret_type;              // DATA_VOID se não tiver "-> Type"
-    Simbolo *simbolos;               // variáveis, parâmetros e funções chamadas
-    FunctionRegister *chamadas;      // todas as chamadas, na ordem em que aparecem
+    Simbolo *simbolos;               
+    FunctionRegister *chamadas;      // Ordem em que aparecem
     struct TabelaSimbolos *prox;     // tabela da próxima função
 } TabelaSimbolos;
 
-static TabelaSimbolos *listaTabelas = NULL;   // Primeira tabela da lista (uma por função, na ordem do código)
-static TabelaSimbolos *tabelaAtual = NULL;    // Tabela Atual
+static TabelaSimbolos *listaTabelas = NULL;   
+static TabelaSimbolos *tabelaAtual = NULL;    
  
 // Cria a tabela de uma nova função e coloca na lista de tabelas.
 TabelaSimbolos *abrirEscopo(const char *nomeFuncao){
@@ -491,7 +515,7 @@ TabelaSimbolos *buscarTabela(const char *nomeFuncao){
     return NULL;
 }
  
-// Buscar simbolo na tabela atual
+// Buscar simbolo na tabela
 Simbolo *buscarSimbolo(TabelaSimbolos *tabela, const char *name){
     if(tabela == NULL) {
         return NULL;
@@ -527,6 +551,7 @@ Simbolo *inserir(TabelaSimbolos *tabela, const char *name, DataTypes datatype, i
     novo->pos_param = pos_param;
     novo->call_refs = NULL;
     novo->num_refs = 0;
+    novo->is_func = 0;
     novo->prox = NULL;
  
     if(tabela->simbolos == NULL) {
@@ -541,13 +566,13 @@ Simbolo *inserir(TabelaSimbolos *tabela, const char *name, DataTypes datatype, i
     return novo;
 }
 
-// Simplificar a inserção de simbolos
+// Insere na tabela atual; acusa redeclaração
 Simbolo *declararSimbolo(Token *id, DataTypes tipo, int is_param, int pos_param){
-    Simbolo *s = inserir(tabelaAtual, id->lexeme, tipo, is_param, pos_param);
-    if(s == NULL) {
-        erroSemantico(id, "variável já declarada");
+    Simbolo *existente = buscarSimbolo(tabelaAtual, id->lexeme);
+    if(existente != NULL) {
+        erroDeclaracao(id, existente->is_func ? ERRO_DECLARADA_COMO_FUNCAO : ERRO_JA_DECLARADA);
     }
-    return s;
+    return inserir(tabelaAtual, id->lexeme, tipo, is_param, pos_param);
 }
 
 // FunctionRegister
@@ -580,11 +605,12 @@ FunctionRegister *registrarChamada(TabelaSimbolos *tabela, Token *nomeChamada){
     if(s == NULL) {
         TabelaSimbolos *chamada = buscarTabela(nomeChamada->lexeme);
         if(chamada == NULL) {
-            erroSemantico(nomeChamada, "função chamada antes de ser definida");
+            erroDeclaracao(nomeChamada, ERRO_FUNCAO_NAO_DEFINIDA);
         }
         s = inserir(tabela, nomeChamada->lexeme, chamada->ret_type, 0, -1);
-    }else if(s->num_refs == 0) {
-        erroSemantico(nomeChamada, "variável não pode ser chamada como função");
+        s->is_func = 1;
+    }else if(!s->is_func) {
+        erroDeclaracao(nomeChamada, ERRO_VARIAVEL_CHAMADA);
     }
 
     // call_refs aponta para o registro
@@ -608,7 +634,8 @@ void adicionarArgumento(FunctionRegister *reg, Token *arg){
 
 void inserirPrint(void){
     if(buscarSimbolo(tabelaAtual, "println") == NULL) {
-        inserir(tabelaAtual, "println", DATA_VOID, 0, -1);
+        Simbolo *p = inserir(tabelaAtual, "println", DATA_VOID, 0, -1);
+        p->is_func = 1;
     }
 }
 
@@ -742,6 +769,7 @@ typedef struct Astnode {
     DataTypes data_type;         
     char *op;                    
     Token *token;  // token origem do nó
+    Simbolo *simbolo;  // Para o IdNode (Analise semantica na ASA)
 } Astnode;
 
 // Lista para armazenar a ASA de cada função
@@ -767,6 +795,14 @@ Astnode *novoNo(NodeType tipo, Token *token){
     no->data_type = DATA_ERROR;   // ainda não determinado
     no->op = NULL;
     no->token = token;
+    no->simbolo = NULL;
+    return no;
+}
+
+// Cria IdNode já ligado ao símbolo da tabela atual.
+Astnode *novoNoId(Token *id){
+    Astnode *no = novoNo(NODE_ID, id);
+    no->simbolo = buscarSimbolo(tabelaAtual, id->lexeme);
     return no;
 }
 
@@ -926,7 +962,7 @@ void liberarAsts(void){
 
 /*
 ##########################################################
-    ANALISADOR SINTÁTICO
+    ANALISADOR SINTÁTICO + ASA + TABELA DE SÍMBOLOS
 ##########################################################
 */
 
@@ -1154,7 +1190,7 @@ Token *nomefuncao(void){
         erroSintatico("ID ou MAIN");
     }
     if(buscarTabela(nome->lexeme) != NULL) {
-        erroSemantico(nome, "função definida mais de uma vez");
+        erroDeclaracao(nome, ERRO_FUNCAO_REDEFINIDA);
     }
     abrirEscopo(nome->lexeme);
     return nome;
@@ -1222,7 +1258,7 @@ void declaracao(void){
         erroSintatico("INT, FLOAT ou CHAR");
     }
 
-    // Prencher o tipo nas variaveis da lista
+    // Preencher o tipo nas variaveis da lista
     Simbolo *s = primeira;
     while(s != NULL) {
         s->datatype = tipo;
@@ -1261,7 +1297,7 @@ void varlist2(void){
 Astnode *comando(void){
     if(tokenAtual()->type == ID) {
         Token *id = casar(ID);
-        Astnode *idnode = novoNo(NODE_ID, id);
+        Astnode *idnode = novoNoId(id);
         if(tokenAtual()->type == ASSIGN || tokenAtual()->type == LBRACKET) {
             return atribuicaoouchamada(idnode);
         }else{
@@ -1549,7 +1585,7 @@ Astnode *fator(void){
         if(tokenAtual()->type == LBRACKET) {
             return chamadafuncao(id);
         }
-        return novoNo(NODE_ID, id);
+        return novoNoId(id);
     }else if(tokenAtual()->type == INT_CONST) {
         return novoNoConstante(casar(INT_CONST));
     }else if(tokenAtual()->type == FLOAT_CONST) {
@@ -1617,7 +1653,7 @@ Astnode *arg(void){
         if(tokenAtual()->type == LBRACKET) {
             no = chamadafuncao(t);
         }else{
-            no = novoNo(NODE_ID, t);
+            no = novoNoId(t);
         }
     }else if(tokenAtual()->type == INT_CONST) {
         no = novoNoConstante(casar(INT_CONST));
@@ -1628,7 +1664,7 @@ Astnode *arg(void){
     }else{
         erroSintatico(ESPERADO_ARG);
     }
-    // Para o caso do println
+    // Para o caso do println do funcitinRegister
     if(registroAtual != NULL) {
         adicionarArgumento(registroAtual, t);
     }
@@ -1641,11 +1677,31 @@ Astnode *arg(void){
 ##########################################################
 */
 
-void erroSemantico(Token *token, const char *mensagem){
-    char texto[512];
-    snprintf(texto, sizeof(texto), "Erro semântico na linha %d: %s: '%s'",
-             token->line, mensagem, token->lexeme);
+/*
+    No parser é verificado redeclaração de variável e função, 
+     função chamada antes de ser definida e variável chamada como função
+    
+    Na ASA é verificado compatiblidade de tipos, variável não declarada e
+     função usada como variável
+*/
 
+// Tipos de erro de compatibilidade.
+typedef enum {
+    ERRO_OPERANDOS,        // Para AritOp/RelOp
+    ERRO_ATRIBUICAO,       // Para AssignNode
+    ERRO_CONDICAO,         // Para IfNode/WhileNode
+    ERRO_RETORNO,          // Para ReturnNode (Tipo diferente)
+    ERRO_RETORNO_VOID,     // Para ReturnNode (função void)
+    ERRO_NUM_ARGUMENTOS,   // Para CallNode (Quantidade de argumentos diferente)
+    ERRO_ARGUMENTO,        // Para CallNode (Tipo diferente)
+    ERRO_PRINT_VOID        // Para PrintNode
+} ErroTipo;
+
+// Função da ASA atual
+static TabelaSimbolos *funcaoAtual = NULL;
+
+// Grava o erro no arquivo de saída e encerra a compilação
+static void encerrarComErroSemantico(const char *texto){
     FILE *arquivo = fopen("saida_erros_semanticos.txt", "w");
     if(arquivo) {
         fprintf(arquivo, "%s\n", texto);
@@ -1653,6 +1709,237 @@ void erroSemantico(Token *token, const char *mensagem){
     }
     fprintf(stderr, "%s\nCompilação interrompida.\n", texto);
     exit(1);
+}
+
+// Erros de declaração/redeclaração e uso de identificadores
+void erroDeclaracao(Token *token, ErroDeclaracao tipo){
+    const char *mensagem;
+    switch(tipo){
+        case ERRO_JA_DECLARADA:
+            mensagem = "variável já declarada"; 
+            break;
+        case ERRO_NAO_DECLARADA:
+            mensagem = "variável não declarada"; 
+            break;
+        case ERRO_DECLARADA_COMO_FUNCAO:
+            mensagem = "variável já declarada como função"; 
+            break;
+        case ERRO_FUNCAO_REDEFINIDA:
+            mensagem = "função definida mais de uma vez"; 
+            break;
+        case ERRO_FUNCAO_NAO_DEFINIDA:
+            mensagem = "função chamada antes de ser definida"; 
+            break;
+        case ERRO_VARIAVEL_CHAMADA:
+            mensagem = "variável não pode ser chamada como função"; 
+            break;
+        default:
+            mensagem = "erro de declaração"; 
+            break;
+    }
+
+    char texto[512];
+    snprintf(texto, sizeof(texto), "Erro semântico na linha %d: %s: '%s'",
+             token->line, mensagem, token->lexeme);
+    encerrarComErroSemantico(texto);
+}
+
+// Verificação de tipo
+int compatibilidadeDeTipos(DataTypes a, DataTypes b){
+    return a == b && a != DATA_ERROR && a != DATA_VOID;
+}
+
+// Quantidade de parâmetros de uma função
+int contarParametros(TabelaSimbolos *t){
+    int n = 0;
+    for(Simbolo *s = t->simbolos; s != NULL; s = s->prox) {
+        if(s->is_param) {
+            n++;
+        }
+    }
+    return n;
+}
+
+// Parâmetro na posição 'pos' (0 = primeiro)
+Simbolo *buscarParametro(TabelaSimbolos *t, int pos){
+    for(Simbolo *s = t->simbolos; s != NULL; s = s->prox) {
+        if(s->is_param && s->pos_param == pos) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+// Erros de compatibilidade de tipos.
+void erroTipos(Astnode *no, ErroTipo tipo, DataTypes esperado, DataTypes encontrado){
+    char mensagem[384];
+    const char *lexema = no->token->lexeme;
+
+    switch(tipo){
+        case ERRO_OPERANDOS:
+            snprintf(mensagem, sizeof(mensagem), "operandos incompatíveis em '%s' (%s e %s)",
+                     lexema, nomeDataType(esperado), nomeDataType(encontrado));
+            break;
+        case ERRO_ATRIBUICAO:
+            snprintf(mensagem, sizeof(mensagem), "atribuição incompatível: '%s' é %s, mas a expressão é %s",
+                     no->children[0]->token->lexeme, nomeDataType(esperado), nomeDataType(encontrado));
+            break;
+        case ERRO_CONDICAO:
+            snprintf(mensagem, sizeof(mensagem), "a condição do '%s' deve ser %s, mas é %s",
+                     lexema, nomeDataType(esperado), nomeDataType(encontrado));
+            break;
+        case ERRO_RETORNO:
+            snprintf(mensagem, sizeof(mensagem), "retorno incompatível: a função '%s' retorna %s, mas a expressão é %s",
+                     funcaoAtual->nomeFuncao, nomeDataType(esperado), nomeDataType(encontrado));
+            break;
+        case ERRO_RETORNO_VOID:
+            snprintf(mensagem, sizeof(mensagem), "a função '%s' não tem tipo de retorno (void) e não pode retornar valor",
+                     funcaoAtual->nomeFuncao);
+            break;
+        case ERRO_NUM_ARGUMENTOS:
+            snprintf(mensagem, sizeof(mensagem), "a função '%s' espera %d argumento(s), mas recebeu %d",
+                     lexema, contarParametros(buscarTabela(lexema)), no->num_children);
+            break;
+        case ERRO_ARGUMENTO:
+            snprintf(mensagem, sizeof(mensagem), "argumento '%s' incompatível com o parâmetro (esperado %s, recebido %s)",
+                     lexema, nomeDataType(esperado), nomeDataType(encontrado));
+            break;
+        case ERRO_PRINT_VOID:
+            snprintf(mensagem, sizeof(mensagem), "argumento '%s' do println não tem valor (void)", lexema);
+            break;
+        default:
+            snprintf(mensagem, sizeof(mensagem), "tipos incompatíveis");
+            break;
+    }
+
+    char texto[512];
+    snprintf(texto, sizeof(texto), "Erro semântico na linha %d: %s", no->token->line, mensagem);
+    encerrarComErroSemantico(texto);
+}
+
+// Caminhamento na ASA para verificação de tipos, compatibilidade de tipos e redeclaração
+DataTypes verificarNo(Astnode *no){
+    switch(no->node_type){
+        case NODE_FUNCTION:
+            funcaoAtual = buscarTabela(no->token->lexeme);
+            verificarNo(no->children[0]);
+            break;
+
+        case NODE_BLOCO:
+            for(int i = 0; i < no->num_children; i++) {
+                verificarNo(no->children[i]);
+            }
+            break;
+
+        case NODE_INTCONST:
+        case NODE_FLOATCONST:
+        case NODE_CHARCONST:
+            break;   // já tipados na construção da ASA
+
+        case NODE_ID:
+            if(no->simbolo == NULL) {
+                erroDeclaracao(no->token, ERRO_NAO_DECLARADA);
+            }
+            if(no->simbolo->is_func) {
+                erroDeclaracao(no->token, ERRO_DECLARADA_COMO_FUNCAO);
+            }
+            no->data_type = no->simbolo->datatype;
+            break;
+
+        case NODE_ARITOP: {
+            DataTypes esq = verificarNo(no->children[0]);
+            DataTypes dir = verificarNo(no->children[1]);
+            if(!compatibilidadeDeTipos(esq, dir)) {
+                erroTipos(no, ERRO_OPERANDOS, esq, dir);
+            }
+            no->data_type = esq;
+            break;
+        }
+
+        case NODE_RELOP: {
+            DataTypes esq = verificarNo(no->children[0]);
+            DataTypes dir = verificarNo(no->children[1]);
+            if(!compatibilidadeDeTipos(esq, dir)) {
+                erroTipos(no, ERRO_OPERANDOS, esq, dir);
+            }
+            no->data_type = DATA_INT;
+            break;
+        }
+
+        case NODE_ASSIGN: {
+            DataTypes var = verificarNo(no->children[0]);
+            DataTypes exp = verificarNo(no->children[1]);
+            if(!compatibilidadeDeTipos(var, exp)) {
+                erroTipos(no, ERRO_ATRIBUICAO, var, exp);
+            }
+            break;
+        }
+
+        case NODE_IF:
+        case NODE_WHILE: {
+            DataTypes cond = verificarNo(no->children[0]);
+            if(!compatibilidadeDeTipos(DATA_INT, cond)) {
+                erroTipos(no, ERRO_CONDICAO, DATA_INT, cond);
+            }
+            for(int i = 1; i < no->num_children; i++) {
+                verificarNo(no->children[i]);
+            }
+            break;
+        }
+
+        case NODE_RETURN: {
+            DataTypes exp = verificarNo(no->children[0]);
+            if(funcaoAtual->ret_type == DATA_VOID) {
+                erroTipos(no, ERRO_RETORNO_VOID, DATA_VOID, exp);
+            }
+            if(!compatibilidadeDeTipos(funcaoAtual->ret_type, exp)) {
+                erroTipos(no, ERRO_RETORNO, funcaoAtual->ret_type, exp);
+            }
+            break;
+        }
+
+        case NODE_CALL: {
+            TabelaSimbolos *chamada = buscarTabela(no->token->lexeme);
+            int numParams = contarParametros(chamada);
+            if(no->num_children != numParams) {
+                erroTipos(no, ERRO_NUM_ARGUMENTOS, DATA_ERROR, DATA_ERROR);
+            }
+            for(int i = 0; i < numParams; i++) {
+                DataTypes arg = verificarNo(no->children[i]);
+                Simbolo *param = buscarParametro(chamada, i);
+                if(!compatibilidadeDeTipos(param->datatype, arg)) {
+                    erroTipos(no->children[i], ERRO_ARGUMENTO, param->datatype, arg);
+                }
+            }
+            no->data_type = chamada->ret_type;
+            break;
+        }
+
+        case NODE_PRINT:
+            for(int i = 0; i < no->num_children; i++) {
+                DataTypes arg = verificarNo(no->children[i]);
+                if(arg == DATA_VOID || arg == DATA_ERROR) {
+                    erroTipos(no->children[i], ERRO_PRINT_VOID, DATA_VOID, arg);
+                }
+            }
+            break;
+    }
+    return no->data_type;
+}
+
+// Percorre a ASA de cada função, na ordem em que foram definidas
+void analiseSemantica(void){
+    EntradaAst *e = ast_global;
+    while(e != NULL) {
+        verificarNo(e->raiz);
+        e = e->prox;
+    }
+
+    FILE *arquivo = fopen("saida_erros_semanticos.txt", "w");
+    if(arquivo) {
+        fprintf(arquivo, "Nenhum erro semântico encontrado.\n");
+        fclose(arquivo);
+    }
 }
 /*
 ##########################################################
@@ -1670,8 +1957,13 @@ int main(){
     int index = 0;
  
     // Analise Lexica
+    FILE *arquivoTokens = fopen("saida_tokens.txt", "w");
     while((token = nextToken(file)).type != End_Of_File && index < MAX_TOKENS - 1) {
         vetorTokens[index++] = token;
+        escreverToken(arquivoTokens, index - 1, &vetorTokens[index - 1]);
+    }
+    if (arquivoTokens) {
+        fclose(arquivoTokens);
     }
  
     printf("Total de tokens: %d\n", index);
@@ -1712,6 +2004,10 @@ int main(){
     }
 
 
+    // Análise semântica (caminhamento nas ASAs). Para no primeiro erro.
+    analiseSemantica();
+
+    // A ASA é impressa depois da análise, já com o tipo de cada nó
     FILE *arquivoAsa = fopen("saida_asa.txt", "w");
     if (arquivoAsa) {
         imprimirAsts(arquivoAsa);
@@ -1724,4 +2020,4 @@ int main(){
     return 0;
 }
 
-// Como compilar gcc -Wall -Wextra -std=c11 Compilador.c -o compilador
+// Como compilar gcc -Wall -std=c11 Compilador.c -o compilador

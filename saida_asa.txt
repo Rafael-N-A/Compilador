@@ -4,18 +4,18 @@ ASA da função: maior
 FunctionNode (maior)
     Bloco
         AssignNode
-            IdNode (m)
-            IdNode (a)
+            IdNode (m) [tipo: int]
+            IdNode (a) [tipo: int]
         IfNode
-            RelOp (op: >)
-                IdNode (b)
-                IdNode (m)
+            RelOp (op: >) [tipo: int]
+                IdNode (b) [tipo: int]
+                IdNode (m) [tipo: int]
             Bloco
                 AssignNode
-                    IdNode (m)
-                    IdNode (b)
+                    IdNode (m) [tipo: int]
+                    IdNode (b) [tipo: int]
         ReturnNode
-            IdNode (c)
+            IdNode (c) [tipo: int]
 
 ==================================================================
 ASA da função: main
@@ -23,17 +23,17 @@ ASA da função: main
 FunctionNode (main)
     Bloco
         AssignNode
-            IdNode (x)
+            IdNode (x) [tipo: int]
             IntconstNode (10) [tipo: int]
         AssignNode
-            IdNode (y)
+            IdNode (y) [tipo: int]
             IntconstNode (20) [tipo: int]
         AssignNode
-            IdNode (z)
+            IdNode (z) [tipo: int]
             IntconstNode (30) [tipo: int]
         PrintNode ("{}")
-            CallNode (maior)
-                IdNode (x)
-                IdNode (y)
-                IdNode (z)
+            CallNode (maior) [tipo: int]
+                IdNode (x) [tipo: int]
+                IdNode (y) [tipo: int]
+                IdNode (z) [tipo: int]
 
